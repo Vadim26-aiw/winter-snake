@@ -8,102 +8,75 @@ const io = new Server(server);
 
 app.use(express.static('public'));
 
-let tiktokConnection = null;
-let likeBuffer = 0;
+let tiktok = null;
+let likes = 0;
 
-function handleGift(data) {
-  if (data.giftType === 1 && !data.repeatEnd) return;
-  const count = data.repeatCount || 1;
-  const details = data.giftDetails || {};
-  const rawName = details.giftName  data.giftName  '';
-  const name = rawName.toLowerCase();
-  const id = data.giftId;
-
-  if (name.includes('rose')  name.includes('троянд')  id === 5655) {
-    io.emit('addApples', { count: 5 * count });
-  } else if (name.includes('doughnut')  name.includes('donut')  name.includes('пончик') || id === 5879) {
-    io.emit('addApples', { count: 50 * count });
-  } else if (name.includes('galaxy')  name.includes('галактик')  id === 5658) {
-    io.emit('addApples', { count: 150 * count });
-  } else if (name === 'gg'  name.includes('gg')  id === 6064) {
-    io.emit('spawnTrap', { count: count });
-  } else {
-    const diamonds = details.diamondCount  data.diamondCount  1;
-    const coins = diamonds * count;
-    io.emit('addApples', { count: Math.max(2, coins * 3) });
+async function startTikTok(user, sessionId) {
+  if (tiktok) {
+    try { await tiktok.disconnect(); } catch (e) {}
   }
-}
-
-function handleFollow() {
-  io.emit('addApples', { count: 10 });
-}
-
-function handleLike(data) {
-  likeBuffer += (data.likeCount || 1);
-  if (likeBuffer >= 100) {
-    const packs = Math.floor(likeBuffer / 100);
-    likeBuffer = likeBuffer % 100;
-    io.emit('addApples', { count: packs * 2 });
-  }
-}
-async function connectToTikTok(username, sessionId) {
-  if (tiktokConnection) {
-    try {
-      await tiktokConnection.disconnect();
-    } catch (e) {}
-  }
-
-  const cleanUser = (username || '').replace('@', '').trim();
-  if (!cleanUser) {
-    io.emit('status', { connected: false, error: 'Введи нікнейм TikTok!' });
+  const clean = (user ? user : '').replace('@', '').trim();
+  if (!clean) {
+    io.emit('status', { connected: false, error: 'Введи нікнейм!' });
     return;
   }
-
   try {
-    const lib = await import('tiktok-live-connector');
-    const Conn = lib.TikTokLiveConnection || lib.WebcastPushConnection;
-    const Ev = lib.WebcastEvent || { GIFT: 'gift', FOLLOW: 'follow', LIKE: 'like' };
-
-    const options = {
-      processInitialData: false,
-      enableExtendedGiftInfo: true
-    };
-
+    const mod = await import('tiktok-live-connector');
+    const Client = mod.TikTokLiveConnection ? mod.TikTokLiveConnection : mod.WebcastPushConnection;
+    const Ev = mod.WebcastEvent ? mod.WebcastEvent : { GIFT: 'gift', FOLLOW: 'follow', LIKE: 'like' };
+    const opts = { processInitialData: false, enableExtendedGiftInfo: true };
     if (sessionId && sessionId.trim().length > 5) {
-      options.sessionId = sessionId.trim();
-      options.authenticateWs = true;
+      opts.sessionId = sessionId.trim();
+      opts.authenticateWs = true;
     }
+    tiktok = new Client(clean, opts);
+    await tiktok.connect();
+    io.emit('status', { connected: true, username: clean });
 
-    tiktokConnection = new Conn(cleanUser, options);
-    await tiktokConnection.connect();
+    tiktok.on(Ev.GIFT, d => {
+      if (d.giftType === 1 && !d.repeatEnd) return;
+      const c = d.repeatCount ? d.repeatCount : 1;
+      const rawName = (d.giftDetails && d.giftDetails.giftName) ? d.giftDetails.giftName : (d.giftName ? d.giftName : '');
+      const n = rawName.toLowerCase();
 
-    console.log('Connected:', cleanUser);
-    io.emit('status', { connected: true, username: cleanUser });
+      const isRose = n.includes('rose') ? true : (n.includes('троянд') ? true : d.giftId === 5655);
+      const isDonut = n.includes('donut') ? true : (n.includes('doughnut') ? true : (n.includes('пончик') ? true : d.giftId === 5879));
+      const isGalaxy = n.includes('galaxy') ? true : (n.includes('галактик') ? true : d.giftId === 5658);
+      const isGG = n.includes('gg') ? true : d.giftId === 6064;
 
-    tiktokConnection.on(Ev.GIFT, handleGift);
-    tiktokConnection.on(Ev.FOLLOW, handleFollow);
-    tiktokConnection.on(Ev.LIKE, handleLike);
-    tiktokConnection.on('disconnected', () => {
-      io.emit('status', { connected: false, error: 'З’єднання з ефіром розірвано' });
+      if (isRose) {
+        io.emit('addApples', { count: 5 * c });
+      } else if (isDonut) {
+        io.emit('addApples', { count: 50 * c });
+      } else if (isGalaxy) {
+        io.emit('addApples', { count: 150 * c });
+      } else if (isGG) {
+        io.emit('spawnTrap', { count: c });
+      } else {
+        const diamonds = (d.giftDetails && d.giftDetails.diamondCount) ? d.giftDetails.diamondCount : (d.diamondCount ? d.diamondCount : 1);
+        io.emit('addApples', { count: Math.max(2, diamonds * c * 3) });
+      }
     });
-  } catch (err) {
-    console.error('Error:', err);
-    io.emit('status', {
-      connected: false,
-      error: 'Не вдалося підключитися. Перевір, чи йде зараз ефір, або вкажи Session ID.'
+
+    tiktok.on(Ev.FOLLOW, () => io.emit('addApples', { count: 10 }));
+
+    tiktok.on(Ev.LIKE, d => {
+      likes += (d.likeCount ? d.likeCount : 1);
+      if (likes >= 100) {
+        io.emit('addApples', { count: Math.floor(likes / 100) * 2 });
+        likes %= 100;
+      }
     });
+
+    tiktok.on('disconnected', () => io.emit('status', { connected: false, error: 'Ефір завершено' }));
+  } catch (e) {
+    io.emit('status', { connected: false, error: 'Не вдалося підключитися. Перевір ефір або Session ID.' });
   }
 }
 
-io.on('connection', (socket) => {
-  socket.on('joinStream', (payload) => {
-    const u = payload ? payload.username : '';
-    const s = payload ? payload.sessionId : '';
-    connectToTikTok(u, s);
-  });
+io.on('connection', s => {
+  s.on('joinStream', p => startTikTok(p && p.username, p && p.sessionId));
 });
 
-const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => {
-  console.log('Server running on port ' + PORT);
-});
+const port = process.env.PORT ? process.env.PORT : 3000;
+server.listen(port, () => console.log('Started on ' + port));
