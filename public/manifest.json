@@ -1,0 +1,9 @@
+{
+  "name": "Snake Live",
+  "short_name": "Snake",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b131e",
+  "theme_color": "#0b131e",
+  "start_url": "/"
+}
