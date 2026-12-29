@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0b131e" />
+  <link rel="manifest" href="/manifest.json" />
+  <title>Winter Snake LIVE</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: #0b131e;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    canvas { display: block; width: 100%; height: 100%; }
+    #setupOverlay {
+      position: fixed; inset: 0;
+      background: rgba(8, 13, 22, 0.94);
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      z-index: 20; padding: 24px; color: #fff; text-align: center;
+    }
+    #setupOverlay h2 { font-size: 22px; margin-bottom: 8px; }
+    #setupOverlay p { font-size: 13px; color: #9fb0c7; margin-bottom: 16px; max-width: 310px; }
+    .inp {
+      width: 100%; max-width: 310px; padding: 13px;
+      border-radius: 12px; border: 1px solid #354761;
+      background: #142033; color: #fff; font-size: 15px;
+      margin-bottom: 10px; text-align: center;
+    }
+    .btn {
+      width: 100%; max-width: 310px; padding: 14px;
+      border-radius: 12px; border: none; font-size: 16px; font-weight: 700;
+      cursor: pointer; margin-bottom: 10px;
+    }
+    #startBtn { background: #2ecc71; color: #091d11; }
+    #testBtn { background: #24344d; color: #d0def2; font-size: 14px; }
+    #statusText { margin-top: 8px; font-size: 13px; color: #f1c40f; max-width: 310px; }
+  </style>
+</head>
+<body>
+<div id="setupOverlay">
+  <h2>Змійка для TikTok LIVE</h2>
+  <p>Запусти ефір у TikTok, введи свій нік нижче і натисни «Підключитися»</p>
+  <input id="usernameInput" class="inp" type="text" placeholder="@твій_нік_в_tiktok" />
+  <input id="sessionInput" class="inp" type="password" placeholder="Session ID акаунта (необов'язково)" />
+  <button id="startBtn" class="btn">Підключитися зі звуком</button>
+  <button id="testBtn" class="btn">Тест без ефіру</button>
+  <div id="statusText"></div>
+</div>
+<canvas id="gameCanvas"></canvas>
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const socket = io();
+
+const savedUser = localStorage.getItem('tt_user');
+const savedSession = localStorage.getItem('tt_session');
+if (savedUser) document.getElementById('usernameInput').value = savedUser;
+if (savedSession) document.getElementById('sessionInput').value = savedSession;
+
+let audioCtx = null;
+function initAudio() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+}
+
+function playTone(freqs, type, dur, vol = 0.16) {
+  if (!audioCtx) return;
+  freqs.forEach((f, i) => {
+    const now = audioCtx.currentTime + i * 0.06;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(f, now);
+    gain.gain.setValueAtTime(vol, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    osc.connect(gain); gain.connect(audioCtx.destination);
+    osc.start(now); osc.stop(now + dur);
+  });
+}
+
+const GRID = 16;
+let snake = new Array();
+let apples = new Array();
+let appleQueue = 0;
+let traps = new Array();
+let moveInterval = 115;
+let lastMoveTime = 0;
+let glowPhase = 0;
+
+const snowflakes = Array.from({ length: 85 }, () => ({
+  x: Math.random(), y: Math.random(),
+  r: 1 + Math.random() * 2.2,
+  speed: 0.015 + Math.random() * 0.03,
+  drift: (Math.random() - 0.5) * 0.01
+}));
+
+const hamOrder = Array.from({ length: GRID }, () => Array(GRID).fill(0));
+(function buildHamiltonian() {
+  let step = 0;
+  for (let y = 0; y < GRID; y++) hamOrder[y][0] = step++;
+  for (let y = GRID - 1; y >= 1; y--) {
+    if ((GRID - 1 - y) % 2 === 0) {
+      for (let x = 1; x < GRID; x++) hamOrder[y][x] = step++;
+    } else {
+      for (let x = GRID - 1; x >= 1; x--) hamOrder[y][x] = step++;
+    }
+  }
+  for (let x = GRID - 1; x >= 1; x--) hamOrder[0][x] = step++;
+})();
+
+function resetGame() {
+  snake = [{ x: 2, y: 0 }, { x: 1, y: 0 }, { x: 0, y: 0 }];
+  apples = new Array();
+  traps = new Array();
+  spawnApple();
+}
+
+function isOccupied(x, y, ignoreTail = false) {
+  const limit = ignoreTail ? snake.length - 1 : snake.length;
+  for (let i = 0; i < limit; i++) {
+    if (snake.at(i).x === x && snake.at(i).y === y) return true;
+  }
+  return traps.some(t => t.x === x && t.y === y);
+}
+
+function spawnApple() {
+  const free = new Array();
+  for (let y = 0; y < GRID; y++) {
+    for (let x = 0; x < GRID; x++) {
+      if (!isOccupied(x, y) && !apples.some(a => a.x === x && a.y === y)) free.push({ x, y });
+    }
+  }
+  if (free.length > 0) apples.push(free.at(Math.floor(Math.random() * free.length)));
+}
+
+function addApplesFromEvent(count) {
+  appleQueue += count;
+  playTone([523, 659, 784, 1046], 'triangle', 0.22);
+  while (apples.length < 8 && appleQueue > 0) {
+    spawnApple();
+    appleQueue--;
+  }
+}
+
+function spawnTrapEvent(count = 1) {
+  playTone([180, 110], 'sawtooth', 0.25, 0.2);
+  for (let c = 0; c < count; c++) {
+    const free = new Array();
+    for (let y = 0; y < GRID; y++) {
+      for (let x = 0; x < GRID; x++) {
+        const d = Math.abs(x - snake.at(0).x) + Math.abs(y - snake.at(0).y);
+        if (d > 2 && !isOccupied(x, y) && !apples.some(a => a.x === x && a.y === y)) free.push({ x, y });
+      }
+    }
+    if (free.length > 0) {
+      const p = free.at(Math.floor(Math.random() * free.length));
+      traps.push({ x: p.x, y: p.y, expires: Date.now() + 14000 });
+    }
+  }
+}
+  function getNextMove() {
+  const head = snake.at(0);
+  const tail = snake.at(-1);
+  const dirs = [{ x: 0, y: -1 }, { x: 1, y: 0 }, { x: 0, y: 1 }, { x: -1, y: 0 }];
+  const valid = dirs
+    .map(d => ({ x: head.x + d.x, y: head.y + d.y }))
+    .filter(p => p.x >= 0 && p.x < GRID && p.y >= 0 && p.y < GRID && !isOccupied(p.x, p.y, true));
+
+  if (valid.length === 0) return null;
+
+  const total = GRID * GRID;
+  const headIdx = hamOrder[head.y][head.x];
+  const tailIdx = hamOrder[tail.y][tail.x];
+
+  if (traps.length === 0) {
+    const target = apples.at(0) || tail;
+    const targetIdx = hamOrder[target.y][target.x];
+    const distToTail = (tailIdx - headIdx + total) % total;
+
+    let bestMove = null;
+    let bestScore = Infinity;
+
+    for (const m of valid) {
+      const mIdx = hamOrder[m.y][m.x];
+      const step = (mIdx - headIdx + total) % total;
+      if (step === 0) continue;
+
+      if (snake.length > total * 0.55) {
+        if (step === 1) return m;
+      } else if (step < distToTail - (snake.length + 3) || distToTail === 0) {
+        const rem = (targetIdx - mIdx + total) % total;
+        if (rem < bestScore) { bestScore = rem; bestMove = m; }
+      }
+    }
+    if (bestMove) return bestMove;
+    for (const m of valid) {
+      if ((hamOrder[m.y][m.x] - headIdx + total) % total === 1) return m;
+    }
+  }
+
+  let safest = valid.at(0), maxSpace = -1;
+  for (const m of valid) {
+    const visited = new Set([${m.x},${m.y}]);
+    const q = [m];
+    while (q.length > 0) {
+      const curr = q.shift();
+      for (const d of dirs) {
+        const cx = curr.x + d.x, cy = curr.y + d.y, key = ${cx},${cy};
+        if (cx >= 0 && cx < GRID && cy >= 0 && cy < GRID && !visited.has(key) && !isOccupied(cx, cy, true)) {
+          visited.add(key); q.push({ x: cx, y: cy });
+        }
+      }
+    }
+    const bonus = apples.some(a => a.x === m.x && a.y === m.y) ? 5 : 0;
+    if (visited.size + bonus > maxSpace) { maxSpace = visited.size + bonus; safest = m; }
+  }
+  return safest;
+}
+
+function stepGame() {
+  const now = Date.now();
+  traps = traps.filter(t => t.expires > now);
+
+  if (snake.length >= GRID * GRID - 1) {
+    playTone([523, 659, 784, 1046, 1318], 'sine', 0.35);
+    resetGame();
+    return;
+  }
+
+  const next = getNextMove();
+  if (!next) {
+    playTone([160, 95], 'sawtooth', 0.3);
+    resetGame();
+    return;
+  }
+
+  snake.unshift(next);
+  const aIdx = apples.findIndex(a => a.x === next.x && a.y === next.y);
+  if (aIdx !== -1) {
+    apples.splice(aIdx, 1);
+    playTone([480, 740], 'sine', 0.08, 0.14);
+    if (appleQueue > 0) { appleQueue--; spawnApple(); }
+    else if (apples.length === 0) spawnApple();
+  } else {
+    snake.pop();
+  }
+}
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = window.innerWidth * dpr;
+  canvas.height = window.innerHeight * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener('resize', resize);
+resize();
+
+function drawScene(w, h, dt) {
+  const sky = ctx.createLinearGradient(0, 0, 0, h);
+  sky.addColorStop(0, '#09101a');
+  sky.addColorStop(0.55, '#132033');
+  sky.addColorStop(1, '#1b2b3f');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.fillStyle = '#0d1724';
+  ctx.beginPath();
+  ctx.moveTo(0, h * 0.78);
+  ctx.quadraticCurveTo(w * 0.3, h * 0.72, w * 0.65, h * 0.79);
+  ctx.quadraticCurveTo(w * 0.85, h * 0.83, w, h * 0.76);
+  ctx.lineTo(w, h); ctx.lineTo(0, h); ctx.fill();
+
+  const treePositions = [0.08, 0.22, 0.38, 0.62, 0.78, 0.92];
+  ctx.fillStyle = '#09111b';
+  treePositions.forEach((px, i) => {
+    const tx = w * px;
+    const ty = h * (0.76 + (i % 2) * 0.03);
+    const th = 75 + (i % 3) * 25;
+    for (let layer = 0; layer < 3; layer++) {
+      ctx.beginPath();
+      ctx.moveTo(tx, ty - th + layer * 18);
+      ctx.lineTo(tx - 22 - layer * 5, ty - th + 35 + layer * 18);
+      ctx.lineTo(tx + 22 + layer * 5, ty - th + 35 + layer * 18);
+      ctx.closePath();
+      ctx.fill();
+    }
+  });
+
+  const boardSize = Math.min(w - 28, h * 0.56);
+  const bx = (w - boardSize) / 2;
+  const by = (h - boardSize) / 2 + 12;
+const barH = 38, barY = by - barH - 18;
+  ctx.fillStyle = 'rgba(15, 22, 34, 0.78)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.beginPath(); ctx.roundRect(bx, barY, boardSize, barH, 10); ctx.fill(); ctx.stroke();
+
+  const items = ['🌹=5🍎', '🍩=50🍎', '🪐=150🍎', 'GG = 💀', '👤=10🍎', '❤️x100=2🍎'];
+  const colW = boardSize / items.length;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.font = 'bold 11px sans-serif';
+  items.forEach((txt, i) => {
+    ctx.fillStyle = i === 3 ? '#ff5e6c' : '#ffffff';
+    ctx.fillText(txt, bx + colW * i + colW / 2, barY + barH / 2);
+  });
+
+  const cell = boardSize / GRID;
+  for (let y = 0; y < GRID; y++) {
+    for (let x = 0; x < GRID; x++) {
+      ctx.fillStyle = (x + y) % 2 === 0 ? 'rgba(135, 165, 145, 0.16)' : 'rgba(105, 135, 115, 0.10)';
+      ctx.fillRect(bx + x * cell, by + y * cell, cell, cell);
+    }
+  }
+
+  apples.forEach(a => {
+    const ax = bx + (a.x + 0.5) * cell, ay = by + (a.y + 0.5) * cell, ar = cell * 0.36;
+    ctx.fillStyle = '#e74c3c'; ctx.beginPath(); ctx.arc(ax, ay + 1, ar, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#2ecc71'; ctx.beginPath(); ctx.ellipse(ax + 2, ay - ar + 1, ar * 0.35, ar * 0.18, -0.4, 0, Math.PI * 2); ctx.fill();
+  });
+
+  traps.forEach(t => {
+    ctx.font = ${Math.floor(cell * 0.72)}px sans-serif;
+    ctx.fillText('💀', bx + (t.x + 0.5) * cell, by + (t.y + 0.52) * cell);
+  });
+
+  if (snake.length > 0) {
+    const pts = snake.map(s => ({ x: bx + (s.x + 0.5) * cell, y: by + (s.y + 0.5) * cell }));
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+
+    ctx.strokeStyle = '#24352c'; ctx.lineWidth = cell * 0.88;
+    ctx.beginPath(); pts.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)); ctx.stroke();
+
+    ctx.strokeStyle = '#5a7d6a'; ctx.lineWidth = cell * 0.74;
+    ctx.beginPath(); pts.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)); ctx.stroke();
+
+    ctx.strokeStyle = '#739883'; ctx.lineWidth = cell * 0.32;
+    ctx.beginPath(); pts.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)); ctx.stroke();
+
+    const h = pts.at(0);
+    const next = pts.at(1) || { x: h.x - 1, y: h.y };
+    const dx = Math.sign(h.x - next.x), dy = Math.sign(h.y - next.y), off = cell * 0.16;
+    [
+      { x: h.x + dx * 3 - dy * off, y: h.y + dy * 3 + dx * off },
+      { x: h.x + dx * 3 + dy * off, y: h.y + dy * 3 - dx * off }
+    ].forEach(e => {
+      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(e.x, e.y, cell * 0.11, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#111'; ctx.beginPath(); ctx.arc(e.x + dx, e.y + dy, cell * 0.055, 0, Math.PI * 2); ctx.fill();
+    });
+  }
+
+  ctx.strokeStyle = '#1f2d27'; ctx.lineWidth = 5;
+  ctx.strokeRect(bx - 2.5, by - 2.5, boardSize + 5, boardSize + 5);
+  const sp = 22;
+  const ptsL = new Array();
+  for (let x = bx; x <= bx + boardSize; x += sp) ptsL.push({ x, y: by - 3 });
+  for (let y = by + sp; y <= by + boardSize; y += sp) ptsL.push({ x: bx + boardSize + 3, y });
+  for (let x = bx + boardSize - sp; x >= bx; x -= sp) ptsL.push({ x, y: by + boardSize + 3 });
+  for (let y = by + boardSize - sp; y > by; y -= sp) ptsL.push({ x: bx - 3, y });
+
+  ptsL.forEach((p, idx) => {
+    const tw = 0.65 + 0.35 * Math.sin(glowPhase * 3 + idx * 0.9);
+    const g = ctx.createRadialGradient(p.x, p.y, 0.5, p.x, p.y, 11);
+    g.addColorStop(0, rgba(255,250,200,${tw}));
+    g.addColorStop(0.4, rgba(255,210,90,${tw * 0.7}));
+    g.addColorStop(1, 'rgba(255,190,50,0)');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(p.x, p.y, 11, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#fffbe0'; ctx.beginPath(); ctx.arc(p.x, p.y, 2.3, 0, Math.PI * 2); ctx.fill();
+  });
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+  snowflakes.forEach(s => {
+    s.y += s.speed * dt; s.x += s.drift * dt;
+    if (s.y > 1) { s.y = 0; s.x = Math.random(); }
+    ctx.beginPath(); ctx.arc(s.x * w, s.y * h, s.r, 0, Math.PI * 2); ctx.fill();
+  });
+}
+let prevFrame = performance.now();
+function loop(now) {
+  const dt = (now - prevFrame) / 1000;
+  prevFrame = now; glowPhase += dt;
+  const interval = appleQueue > 15 ? 45 : (appleQueue > 0 ? 75 : moveInterval);
+  if (now - lastMoveTime >= interval) { stepGame(); lastMoveTime = now; }
+  drawScene(window.innerWidth, window.innerHeight, dt);
+  requestAnimationFrame(loop);
+}
+
+document.getElementById('startBtn').addEventListener('click', () => {
+  initAudio();
+  const username = document.getElementById('usernameInput').value.trim();
+  const sessionId = document.getElementById('sessionInput').value.trim();
+  if (!username) {
+    document.getElementById('statusText').textContent = 'Введи свій нікнейм TikTok!';
+    return;
+  }
+  localStorage.setItem('tt_user', username);
+  if (sessionId) localStorage.setItem('tt_session', sessionId);
+  document.getElementById('statusText').textContent = 'Підключення до ефіру...';
+  socket.emit('joinStream', { username, sessionId });
+});
+
+document.getElementById('testBtn').addEventListener('click', () => {
+  initAudio();
+  document.getElementById('setupOverlay').style.display = 'none';
+  setInterval(() => Math.random() < 0.2 ? spawnTrapEvent(1) : addApplesFromEvent(5), 4000);
+});
+
+socket.on('status', (data) => {
+  if (data.connected) {
+    document.getElementById('setupOverlay').style.display = 'none';
+  } else if (data.error) {
+    document.getElementById('setupOverlay').style.display = 'flex';
+    document.getElementById('statusText').textContent = data.error;
+  }
+});
+
+socket.on('addApples', (d) => addApplesFromEvent(d.count));
+socket.on('spawnTrap', (d) => spawnTrapEvent(d.count));
+
+resetGame();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
