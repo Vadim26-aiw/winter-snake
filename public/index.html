@@ -62,7 +62,10 @@ if (savedSession) document.getElementById('sessionInput').value = savedSession;
 
 let audioCtx = null;
 function initAudio() {
-  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (!audioCtx) {
+    const AC = window.AudioContext ? window.AudioContext : window.webkitAudioContext;
+    audioCtx = new AC();
+  }
   if (audioCtx.state === 'suspended') audioCtx.resume();
 }
 
@@ -96,7 +99,6 @@ const snowflakes = Array.from({ length: 85 }, () => ({
   speed: 0.015 + Math.random() * 0.03,
   drift: (Math.random() - 0.5) * 0.01
 }));
-
 const hamOrder = Array.from({ length: GRID }, () => Array(GRID).fill(0));
 (function buildHamiltonian() {
   let step = 0;
@@ -176,7 +178,7 @@ function spawnTrapEvent(count = 1) {
   const tailIdx = hamOrder[tail.y][tail.x];
 
   if (traps.length === 0) {
-    const target = apples.at(0) || tail;
+    const target = apples.at(0) ? apples.at(0) : tail;
     const targetIdx = hamOrder[target.y][target.x];
     const distToTail = (tailIdx - headIdx + total) % total;
 
@@ -190,7 +192,7 @@ function spawnTrapEvent(count = 1) {
 
       if (snake.length > total * 0.55) {
         if (step === 1) return m;
-      } else if (step < distToTail - (snake.length + 3) || distToTail === 0) {
+      } else if (step < distToTail - (snake.length + 3) ? true : distToTail === 0) {
         const rem = (targetIdx - mIdx + total) % total;
         if (rem < bestScore) { bestScore = rem; bestMove = m; }
       }
@@ -250,7 +252,7 @@ function stepGame() {
 }
 
 function resize() {
-  const dpr = window.devicePixelRatio || 1;
+  const dpr = window.devicePixelRatio ? window.devicePixelRatio : 1;
   canvas.width = window.innerWidth * dpr;
   canvas.height = window.innerHeight * dpr;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -288,11 +290,11 @@ function drawScene(w, h, dt) {
       ctx.fill();
     }
   });
-
-  const boardSize = Math.min(w - 28, h * 0.56);
+const boardSize = Math.min(w - 28, h * 0.56);
   const bx = (w - boardSize) / 2;
   const by = (h - boardSize) / 2 + 12;
-const barH = 38, barY = by - barH - 18;
+
+  const barH = 38, barY = by - barH - 18;
   ctx.fillStyle = 'rgba(15, 22, 34, 0.78)';
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
   ctx.beginPath(); ctx.roundRect(bx, barY, boardSize, barH, 10); ctx.fill(); ctx.stroke();
@@ -338,7 +340,7 @@ const barH = 38, barY = by - barH - 18;
     ctx.beginPath(); pts.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)); ctx.stroke();
 
     const h = pts.at(0);
-    const next = pts.at(1) || { x: h.x - 1, y: h.y };
+    const next = pts.at(1) ? pts.at(1) : { x: h.x - 1, y: h.y };
     const dx = Math.sign(h.x - next.x), dy = Math.sign(h.y - next.y), off = cell * 0.16;
     [
       { x: h.x + dx * 3 - dy * off, y: h.y + dy * 3 + dx * off },
