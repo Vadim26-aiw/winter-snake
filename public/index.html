@@ -192,7 +192,7 @@ function spawnTrapEvent(count = 1) {
 
       if (snake.length > total * 0.55) {
         if (step === 1) return m;
-      } else if (step < distToTail - (snake.length + 3) ? true : distToTail === 0) {
+      } else if (step < distToTail - (snake.length + 3)) {
         const rem = (targetIdx - mIdx + total) % total;
         if (rem < bestScore) { bestScore = rem; bestMove = m; }
       }
